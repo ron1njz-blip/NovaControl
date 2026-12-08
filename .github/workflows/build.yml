@@ -1,0 +1,75 @@
+name: Windows build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish_prerelease:
+        description: "Опубликовать предварительный релиз v0.1.0-alpha.1"
+        type: boolean
+        default: false
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Publish self-contained application
+        run: dotnet publish NovaControl.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishTrimmed=false -o artifacts/publish
+      - name: Check published files
+        shell: pwsh
+        run: |
+          $names = (Get-ChildItem artifacts/publish -File | ForEach-Object { $_.Name }) -join ', '
+          Write-Output "::warning::Published files: $names"
+      - name: Verify recording library loads
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath "$PWD/artifacts/publish/NOVAControl.exe" -ArgumentList '--verify-recording-backend' -PassThru -Wait
+          if ($process.ExitCode -ne 0) {
+            $message = if (Test-Path "$env:TEMP/nova-recorder-diagnostic.txt") { (Get-Content "$env:TEMP/nova-recorder-diagnostic.txt" -Raw) -replace "`r?`n", ' ' } else { 'No diagnostic file' }
+            Write-Output "::error::Recording backend: $message"
+            throw "Recording library failed to initialize: $($process.ExitCode)"
+          }
+      - name: Verify recording pause and resume when a display is available
+        shell: pwsh
+        run: |
+          Remove-Item "$env:TEMP/nova-recorder-diagnostic.txt" -ErrorAction SilentlyContinue
+          $process = Start-Process -FilePath "$PWD/artifacts/publish/NOVAControl.exe" -ArgumentList '--verify-recording-cycle' -PassThru
+          if (-not $process.WaitForExit(65000)) { Stop-Process -Id $process.Id -Force; throw 'Recording test timed out' }
+          if ($process.ExitCode -eq 2) { Write-Output '::warning::Recording cycle skipped: no display on runner' }
+          elseif ($process.ExitCode -ne 0) {
+            $message = if (Test-Path "$env:TEMP/nova-recorder-diagnostic.txt") { (Get-Content "$env:TEMP/nova-recorder-diagnostic.txt" -Raw) -replace "`r?`n", ' ' } else { 'No diagnostic file' }
+            Write-Output "::error::Recording test: $message"
+            throw "Recording cycle failed: $($process.ExitCode)"
+          } else {
+            if (Get-Command ffprobe -ErrorAction SilentlyContinue) {
+              & ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of default=nw=1 "$env:TEMP/nova-ci-recording.mp4"
+              if ($LASTEXITCODE -ne 0) { throw 'Video could not be probed' }
+            } else { Write-Output '::warning::ffprobe not available: video decoding was not verified' }
+          }
+      - name: Smoke test application startup
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath "$PWD/artifacts/publish/NOVAControl.exe" -PassThru
+          Start-Sleep -Seconds 8
+          $process.Refresh()
+          if ($process.HasExited) { throw "Application exited during startup with code $($process.ExitCode)" }
+          $null = $process.CloseMainWindow()
+          if (-not $process.WaitForExit(5000)) { Stop-Process -Id $process.Id -Force; throw "Application did not close normally" }
+          if ($process.ExitCode -ne 0) { throw "Application exited with code $($process.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NOVAControl-win-x64
+          path: artifacts/publish/
+      - name: Publish preliminary GitHub release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create v0.1.0-alpha.1 artifacts/publish/NOVAControl.exe --target "$env:GITHUB_SHA" --prerelease --title "NOVA Control 0.1.0-alpha.1" --notes-file RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub release creation failed' }
