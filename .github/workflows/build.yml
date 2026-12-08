@@ -27,6 +27,23 @@ jobs:
             Write-Output "::error::Recording backend: $message"
             throw "Recording library failed to initialize: $($process.ExitCode)"
           }
+      - name: Verify recording pause and resume when a display is available
+        shell: pwsh
+        run: |
+          Remove-Item "$env:TEMP/nova-recorder-diagnostic.txt" -ErrorAction SilentlyContinue
+          $process = Start-Process -FilePath "$PWD/artifacts/publish/NOVAControl.exe" -ArgumentList '--verify-recording-cycle' -PassThru
+          if (-not $process.WaitForExit(65000)) { Stop-Process -Id $process.Id -Force; throw 'Recording test timed out' }
+          if ($process.ExitCode -eq 2) { Write-Output '::warning::Recording cycle skipped: no display on runner' }
+          elseif ($process.ExitCode -ne 0) {
+            $message = if (Test-Path "$env:TEMP/nova-recorder-diagnostic.txt") { (Get-Content "$env:TEMP/nova-recorder-diagnostic.txt" -Raw) -replace "`r?`n", ' ' } else { 'No diagnostic file' }
+            Write-Output "::error::Recording test: $message"
+            throw "Recording cycle failed: $($process.ExitCode)"
+          } else {
+            if (Get-Command ffprobe -ErrorAction SilentlyContinue) {
+              & ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of default=nw=1 "$env:TEMP/nova-ci-recording.mp4"
+              if ($LASTEXITCODE -ne 0) { throw 'Video could not be probed' }
+            }
+          }
       - name: Smoke test application startup
         shell: pwsh
         run: |
