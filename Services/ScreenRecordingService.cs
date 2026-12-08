@@ -48,6 +48,6 @@ public sealed class ScreenRecordingService : IDisposable
     }
     public void Pause() { if (!busy || Status != "Запись") throw new InvalidOperationException("Пауза доступна во время записи."); recorder!.Pause(); }
     public void Resume() { if (!busy || Status != "Пауза") throw new InvalidOperationException("Продолжение доступно после паузы."); recorder!.Resume(); }
-    public void Stop() { if (!busy || Status == "Сохранение") return; Status = "Сохранение"; clock.Stop(); Changed?.Invoke(); recorder!.Stop(); }
+    public void Stop() { if (!busy || Status == "Сохранение") return; var previous = Status; Status = "Сохранение"; clock.Stop(); Changed?.Invoke(); try { recorder!.Stop(); } catch { Status = previous; if (previous == "Запись") clock.Start(); Changed?.Invoke(); throw; } }
     public void Dispose() { if (busy) throw new InvalidOperationException("Сначала остановите запись и дождитесь сохранения."); recorder?.Dispose(); }
 }
