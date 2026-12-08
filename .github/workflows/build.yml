@@ -13,6 +13,16 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Publish self-contained application
         run: dotnet publish NovaControl.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishTrimmed=false -o artifacts/publish
+      - name: Check published files
+        shell: pwsh
+        run: |
+          $names = (Get-ChildItem artifacts/publish -File | ForEach-Object { $_.Name }) -join ', '
+          Write-Warning "Published files: $names"
+      - name: Verify recording library loads
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath "$PWD/artifacts/publish/NOVAControl.exe" -ArgumentList '--verify-recording-backend' -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Recording library failed to initialize: $($process.ExitCode)" }
       - name: Smoke test application startup
         shell: pwsh
         run: |
