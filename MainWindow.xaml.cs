@@ -42,7 +42,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) => { try { hotkeys = new HotkeyService(new WindowInteropHelper(this).Handle); hotkeys.Invoked += HotkeyInvoked; RegisterHotkeys(); } catch (Exception ex) { hotkeyStatus = "Не удалось зарегистрировать горячие клавиши: " + ex.Message; } };
         recording = null;
         Closing += (_, e) => { if (recording?.Busy == true) { e.Cancel = true; if (WpfMessageBox.Show("Запись ещё идёт или сохраняется. Остановить и сохранить её? После сохранения закройте приложение повторно.", "Запись экрана", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes) { try { recording.Stop(); } catch (Exception ex) { Error(ex); } } } };
-        microphone.StoppedUnexpectedly += message => Dispatcher.BeginInvoke(new Action(() => { microphone.Dispose(); WpfMessageBox.Show("Проверка микрофона остановлена: " + message, "Микрофон"); if (page == "Микрофон") Navigate(page); }));
+        microphone.StoppedUnexpectedly += message => Dispatcher.BeginInvoke(new Action(() => { if (!microphone.Running) return; microphone.Dispose(); WpfMessageBox.Show("Проверка микрофона остановлена: " + message, "Микрофон"); if (page == "Микрофон") Navigate(page); }));
         Closed += (_, _) => { pageCleanup?.Invoke(); microphone.Dispose(); timer.Stop(); hotkeys?.Dispose(); };
     }
     private void TitleDrag(object sender, MouseButtonEventArgs e) { if (e.ClickCount == 2) { ToggleMaximize(); return; } if (e.ButtonState == MouseButtonState.Pressed) DragMove(); }
@@ -84,7 +84,7 @@ public partial class MainWindow : Window
     private record DeviceChoice(string Id, string Name) { public override string ToString() => Name; }
     private void Audio(int flow)
     {
-        Note(flow == 0 ? "Выберите устройство для управления. Изменение системного устройства по умолчанию доступно в настройках Windows." : "Выберите микрофон. Проверка передаёт звук на устройство вывода Windows по умолчанию, не сохраняя файл.");
+        Note(flow == 0 ? "Выберите устройство для управления. Изменение системного устройства по умолчанию доступно в настройках Windows." : "Выберите микрофон. Проверка передаёт звук на выбранное устройство вывода, не сохраняя файл.");
         var enumerator = new MMDeviceEnumerator(); var sessions = new List<AudioSessionControl>(); var refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; MMDevice? selectedDevice = null;
         pageCleanup = () => { refreshTimer.Stop(); foreach (var session in sessions) session.Dispose(); sessions.Clear(); selectedDevice?.Dispose(); enumerator.Dispose(); };
         try {
@@ -92,7 +92,7 @@ public partial class MainWindow : Window
             foreach (var device in devices) { using (device) choices.Add(new(device.ID, device.FriendlyName)); }
             if (choices.Count == 0) { Note("Активные устройства не найдены. Проверьте подключение и настройки Windows."); Action("Настройки звука Windows ↗", () => OpenSettings("ms-settings:sound")); return; }
             string? defaultId = null; try { using var def = enumerator.GetDefaultAudioEndpoint(flow == 0 ? DataFlow.Render : DataFlow.Capture, Role.Multimedia); defaultId = def.ID; } catch { }
-            var picker = new ComboBox { ItemsSource = choices, SelectedIndex = Math.Max(0, choices.FindIndex(x => x.Id == defaultId)), Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 12) }; ContentPanel.Children.Add(picker);
+            var picker = new ComboBox { ItemsSource = choices, SelectedIndex = Math.Max(0, choices.FindIndex(x => x.Id == (flow == 1 && microphone.Running ? microphone.InputId : defaultId))), IsEnabled = flow != 1 || !microphone.Running, Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 12) }; ContentPanel.Children.Add(picker);
             var controls = new StackPanel(); ContentPanel.Children.Add(controls);
             var sessionPanel = new StackPanel(); ContentPanel.Children.Add(sessionPanel);
             int tick = 0;
@@ -127,8 +127,12 @@ public partial class MainWindow : Window
                     var mute = new CheckBox { Content = "Отключить звук устройства", IsChecked = device.AudioEndpointVolume.Mute, Foreground = Brushes.White, Margin = new Thickness(0, 8, 0, 12) }; mute.Click += (_, _) => { try { device.AudioEndpointVolume.Mute = mute.IsChecked == true; } catch (Exception ex) { Error(ex); } }; controls.Children.Add(mute);
                     if (flow == 1) {
                         var meter = new ProgressBar { Minimum = 0, Maximum = 1, Width = 320, Height = 12, HorizontalAlignment = HorizontalAlignment.Left }; controls.Children.Add(new TextBlock { Text = "Входящий уровень", Margin = new Thickness(0, 8, 0, 4) }); controls.Children.Add(meter);
+                        var outputs = new List<DeviceChoice>(); foreach (var output in enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active)) { using (output) outputs.Add(new(output.ID, output.FriendlyName)); }
+                        string? outputDefault = null; try { using var def = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia); outputDefault = def.ID; } catch { }
+                        controls.Children.Add(new TextBlock { Text = "Устройство прослушивания", Margin = new Thickness(0, 8, 0, 4) });
+                        var outputPicker = new ComboBox { ItemsSource = outputs, SelectedIndex = outputs.Count == 0 ? -1 : Math.Max(0, outputs.FindIndex(x => x.Id == outputDefault)), Width = 320, HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = !microphone.Running }; controls.Children.Add(outputPicker);
                         var test = new WpfButton { Content = microphone.Running ? "Отключить проверку" : "Включить проверку микрофона", HorizontalAlignment = HorizontalAlignment.Left }; controls.Children.Add(test);
-                        test.Click += (_, _) => { try { if (microphone.Running) microphone.Dispose(); else { if (WpfMessageBox.Show("Возможны громкое эхо и акустическая обратная связь. Рекомендуется использовать наушники. Включить проверку?", "Проверка микрофона", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return; microphone.Start(choice.Id); } test.Content = microphone.Running ? "Отключить проверку" : "Включить проверку микрофона"; } catch (Exception ex) { Error(ex); } };
+                        test.Click += (_, _) => { try { if (microphone.Running) microphone.Dispose(); else { if (WpfMessageBox.Show("Возможны громкое эхо и акустическая обратная связь. Рекомендуется использовать наушники. Включить проверку?", "Проверка микрофона", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return; if (outputPicker.SelectedItem is not DeviceChoice outputChoice) throw new InvalidOperationException("Выберите устройство вывода."); microphone.Start(choice.Id, outputChoice.Id); } picker.IsEnabled = outputPicker.IsEnabled = !microphone.Running; test.Content = microphone.Running ? "Отключить проверку" : "Включить проверку микрофона"; } catch (Exception ex) { Error(ex); } };
                         refreshTimer.Tick += UpdateMeter;
                         void UpdateMeter(object? sender, EventArgs args) { if (selectedDevice != device) { refreshTimer.Tick -= UpdateMeter; return; } try { meter.Value = device.AudioMeterInformation.MasterPeakValue; } catch { meter.Value = 0; } }
                     } else LoadSessions();

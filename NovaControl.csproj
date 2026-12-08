@@ -11,6 +11,8 @@
     <RootNamespace>NovaControl</RootNamespace>
     <Platforms>x64</Platforms>
     <Platform>x64</Platform>
+    <!-- Mixed-mode C++/CLI requires assemblies to be extracted from the bundle. -->
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.2.1" />
