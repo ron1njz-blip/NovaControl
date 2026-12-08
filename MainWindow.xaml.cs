@@ -103,16 +103,17 @@ public partial class MainWindow : Window
     private void Displays() { Note("Подключённые мониторы. Аппаратное управление яркостью пока не реализовано; программное затемнение не используется."); foreach (var s in System.Windows.Forms.Screen.AllScreens) Note($"{s.DeviceName}  ·  {s.Bounds.Width} × {s.Bounds.Height}" + (s.Primary ? "  ·  основной" : "")); Action("Настройки дисплея Windows ↗", () => OpenSettings("ms-settings:display")); }
     private void Screenshots()
     {
-        Note("Выберите рабочий стол или отдельный монитор. Окно NOVA Control на время захвата сворачивается. Захват окна, области и инструменты редактирования пока недоступны.");
+        Note("Выберите рабочий стол или отдельный монитор. Окно NOVA Control на время захвата сворачивается. В редакторе доступны перо, маркер, отмена и повтор. Захват окна, области и другие инструменты пока недоступны.");
         var screens = System.Windows.Forms.Screen.AllScreens;
         var sources = new List<string> { "Весь рабочий стол" };
         sources.AddRange(screens.Select((screen, index) => $"Монитор {index + 1}: {screen.Bounds.Width} × {screen.Bounds.Height}" + (screen.Primary ? " (основной)" : "")));
         var sourcePicker = new ComboBox { ItemsSource = sources, SelectedIndex = 0, Width = 300, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8) }; ContentPanel.Children.Add(sourcePicker);
         var capture = new WpfButton { Content = "Сделать скриншот", HorizontalAlignment = HorizontalAlignment.Left }; ContentPanel.Children.Add(capture);
         var image = new System.Windows.Controls.Image { MaxHeight = 350, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 16, 0, 10), Source = screenshot }; ContentPanel.Children.Add(image);
+        var edit = Action("Редактировать снимок…", () => { if (screenshot == null) return; var editor = new ScreenshotEditor(screenshot) { Owner = this }; if (editor.ShowDialog() == true && editor.Result != null) { screenshot = editor.Result; image.Source = screenshot; } }); edit.IsEnabled = screenshot != null;
         var copy = Action("Копировать изображение", () => { if (screenshot != null) System.Windows.Clipboard.SetImage(screenshot); }); copy.IsEnabled = screenshot != null;
         var save = Action("Сохранить PNG…", () => { if (screenshot == null) return; var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "NOVA Control"); Directory.CreateDirectory(folder); var dialog = new SaveFileDialog { Filter = "Изображение PNG|*.png", InitialDirectory = folder, FileName = $"NOVA-{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.png" }; if (dialog.ShowDialog(this) == true) { var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(screenshot)); using var file = File.Create(dialog.FileName); encoder.Save(file); } }); save.IsEnabled = screenshot != null;
-        capture.Click += async (_, _) => { capture.IsEnabled = false; try { var selected = sourcePicker.SelectedIndex; var bounds = selected <= 0 ? System.Windows.Forms.SystemInformation.VirtualScreen : screens[selected - 1].Bounds; await CaptureDesktop(bounds); image.Source = screenshot; copy.IsEnabled = save.IsEnabled = screenshot != null; } catch (Exception ex) { Error(ex); } finally { capture.IsEnabled = true; } };
+        capture.Click += async (_, _) => { capture.IsEnabled = false; try { var selected = sourcePicker.SelectedIndex; var bounds = selected <= 0 ? System.Windows.Forms.SystemInformation.VirtualScreen : screens[selected - 1].Bounds; await CaptureDesktop(bounds); image.Source = screenshot; edit.IsEnabled = copy.IsEnabled = save.IsEnabled = screenshot != null; } catch (Exception ex) { Error(ex); } finally { capture.IsEnabled = true; } };
     }
     private async Task CaptureDesktop(System.Drawing.Rectangle? selectedBounds = null)
     {
