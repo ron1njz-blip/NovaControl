@@ -84,7 +84,7 @@ public partial class MainWindow : Window
     private record DeviceChoice(string Id, string Name) { public override string ToString() => Name; }
     private void Audio(int flow)
     {
-        Note(flow == 0 ? "Выберите устройство для управления. Изменение системного устройства по умолчанию доступно в настройках Windows." : "Выберите микрофон. Проверка передаёт звук на выбранное устройство вывода, не сохраняя файл.");
+        Note(flow == 0 ? "Выберите устройство для управления. Устройство по умолчанию изменяется только после отдельного подтверждения." : "Выберите микрофон. Проверка передаёт звук на выбранное устройство вывода, не сохраняя файл.");
         var enumerator = new MMDeviceEnumerator(); var sessions = new List<AudioSessionControl>(); var refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; MMDevice? selectedDevice = null;
         pageCleanup = () => { refreshTimer.Stop(); foreach (var session in sessions) session.Dispose(); sessions.Clear(); selectedDevice?.Dispose(); enumerator.Dispose(); };
         try {
@@ -134,12 +134,13 @@ public partial class MainWindow : Window
                         var test = new WpfButton { Content = microphone.Running ? "Отключить проверку" : "Включить проверку микрофона", HorizontalAlignment = HorizontalAlignment.Left }; controls.Children.Add(test);
                         test.Click += (_, _) => { try { if (microphone.Running) microphone.Dispose(); else { if (WpfMessageBox.Show("Возможны громкое эхо и акустическая обратная связь. Рекомендуется использовать наушники. Включить проверку?", "Проверка микрофона", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return; if (outputPicker.SelectedItem is not DeviceChoice outputChoice) throw new InvalidOperationException("Выберите устройство вывода."); microphone.Start(choice.Id, outputChoice.Id); } picker.IsEnabled = outputPicker.IsEnabled = !microphone.Running; test.Content = microphone.Running ? "Отключить проверку" : "Включить проверку микрофона"; } catch (Exception ex) { Error(ex); } };
                         refreshTimer.Tick += UpdateMeter;
-                        void UpdateMeter(object? sender, EventArgs args) { if (selectedDevice != device) { refreshTimer.Tick -= UpdateMeter; return; } try { meter.Value = device.AudioMeterInformation.MasterPeakValue; } catch { meter.Value = 0; } }
+                        void UpdateMeter(object? sender, EventArgs args) { if (selectedDevice != device) { refreshTimer.Tick -= UpdateMeter; return; } try { meter.Value = device.AudioMeterInformation.MasterPeakValue; } catch { meter.IsEnabled = false; meter.ToolTip = "Индикатор уровня недоступен; обновите устройства."; } }
                     } else LoadSessions();
                 } catch (Exception ex) { controls.Children.Add(new TextBlock { Text = "Устройство недоступно: " + ex.Message, TextWrapping = TextWrapping.Wrap }); }
             }
             picker.SelectionChanged += (_, _) => LoadDevice(); LoadDevice();
             refreshTimer.Tick += (_, _) => { if (++tick % 2 == 0) LoadSessions(); }; refreshTimer.Start();
+            if (flow == 0) Action("Сделать устройством по умолчанию", () => { if (picker.SelectedItem is not DeviceChoice choice) throw new InvalidOperationException("Выберите устройство вывода."); DefaultAudioDeviceService.SetOutput(choice.Id); WpfMessageBox.Show("Windows подтвердила устройство по умолчанию для всех ролей.", "Звук", MessageBoxButton.OK, MessageBoxImage.Information); });
             Action("Настройки звука Windows ↗", () => OpenSettings("ms-settings:sound")); Action("Обновить устройства", () => Navigate(page));
         } catch (Exception ex) { Note("Ошибка доступа к аудиоустройствам: " + ex.Message); Action("Настройки звука Windows ↗", () => OpenSettings("ms-settings:sound")); }
     }

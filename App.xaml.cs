@@ -26,8 +26,10 @@ public partial class App : System.Windows.Application
         options.SourceOptions.RecordingSources.Add(displays[0]);
         using var rec = Recorder.CreateRecorder(options);
         rec.OnRecordingComplete += (_, _) => signal.Set(); rec.OnRecordingFailed += (_, e) => { error = e.Error; signal.Set(); };
-        rec.Record(path); Thread.Sleep(2500); if (signal.IsSet) throw new InvalidOperationException(error ?? "Запись завершилась преждевременно.");
-        rec.Pause(); Thread.Sleep(1000); rec.Resume(); Thread.Sleep(2500); rec.Stop();
+        rec.Record(path); if (!SpinWait.SpinUntil(() => rec.Status == RecorderStatus.Recording || signal.IsSet, TimeSpan.FromSeconds(10)) || signal.IsSet) throw new InvalidOperationException(error ?? "Запись не началась.");
+        Thread.Sleep(1500); rec.Pause(); if (!SpinWait.SpinUntil(() => rec.Status == RecorderStatus.Paused || signal.IsSet, TimeSpan.FromSeconds(5)) || signal.IsSet) throw new InvalidOperationException(error ?? "Не удалось поставить запись на паузу.");
+        Thread.Sleep(1000); rec.Resume(); if (!SpinWait.SpinUntil(() => rec.Status == RecorderStatus.Recording || signal.IsSet, TimeSpan.FromSeconds(5)) || signal.IsSet) throw new InvalidOperationException(error ?? "Не удалось продолжить запись.");
+        Thread.Sleep(1500); rec.Stop();
         if (!signal.Wait(TimeSpan.FromSeconds(40))) throw new TimeoutException("Завершение записи превысило лимит времени.");
         if (error != null) throw new InvalidOperationException(error);
         if (!File.Exists(path) || new FileInfo(path).Length < 1024) throw new InvalidOperationException("Видео отсутствует или слишком мало.");
