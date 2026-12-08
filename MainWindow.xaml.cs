@@ -12,6 +12,7 @@ using Microsoft.Win32;
 using NovaControl.Services;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
+using ScreenRecorderLib;
 using WpfButton = System.Windows.Controls.Button;
 using WpfTextBox = System.Windows.Controls.TextBox;
 using WpfMessageBox = System.Windows.MessageBox;
@@ -31,6 +32,7 @@ public partial class MainWindow : Window
     private HotkeyService? hotkeys;
     private readonly MicrophoneMonitor microphone = new();
     private Action? pageCleanup;
+    private ScreenRecordingService? recording;
     private string hotkeyStatus = "Регистрация ещё не выполнена.";
     private static readonly string[] pages = ["Главная", "Звук", "Микрофон", "Процессы", "Мониторы", "Скриншоты", "Запись экрана", "Горячие клавиши", "Система", "Настройки"];
     public MainWindow()
@@ -38,6 +40,8 @@ public partial class MainWindow : Window
         InitializeComponent(); ApplyTheme(); BuildNavigation(); Navigate("Главная");
         timer.Tick += async (_, _) => { if (page == "Процессы") await RefreshProcesses(); }; timer.Start();
         SourceInitialized += (_, _) => { try { hotkeys = new HotkeyService(new WindowInteropHelper(this).Handle); hotkeys.Invoked += HotkeyInvoked; RegisterHotkeys(); } catch (Exception ex) { hotkeyStatus = "Не удалось зарегистрировать горячие клавиши: " + ex.Message; } };
+        recording = null;
+        Closing += (_, e) => { if (recording?.Busy == true) { e.Cancel = true; if (WpfMessageBox.Show("Запись ещё идёт или сохраняется. Остановить и сохранить её? После сохранения закройте приложение повторно.", "Запись экрана", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes) { try { recording.Stop(); } catch (Exception ex) { Error(ex); } } } };
         microphone.StoppedUnexpectedly += message => Dispatcher.BeginInvoke(new Action(() => { microphone.Dispose(); WpfMessageBox.Show("Проверка микрофона остановлена: " + message, "Микрофон"); if (page == "Микрофон") Navigate(page); }));
         Closed += (_, _) => { pageCleanup?.Invoke(); microphone.Dispose(); timer.Stop(); hotkeys?.Dispose(); };
     }
@@ -60,7 +64,7 @@ public partial class MainWindow : Window
         switch (target) {
             case "Главная": Home(); break; case "Звук": Audio(0); break; case "Микрофон": Audio(1); break;
             case "Процессы": ProcessesPage(); break; case "Мониторы": Displays(); break; case "Скриншоты": Screenshots(); break;
-            case "Запись экрана": Note("Запись экрана пока не реализована. Захват, кодирование MP4, пауза и запись звука недоступны; файлы не создаются."); break;
+            case "Запись экрана": RecordingPage(); break;
             case "Горячие клавиши": HotkeysPage(); break;
             case "Система": SystemPage(); break; case "Настройки": SettingsPage(); break;
         }
@@ -73,7 +77,7 @@ public partial class MainWindow : Window
     private void Home()
     {
         Note("Управление компьютером в одном месте. Данные остаются на этом устройстве.");
-        Note($"Логических процессоров: {Environment.ProcessorCount}  ·  Windows: {Environment.OSVersion.Version}\nЗапись экрана: недоступна в этой версии");
+        Note($"Логических процессоров: {Environment.ProcessorCount}  ·  Windows: {Environment.OSVersion.Version}\nЗапись экрана: {(recording?.Busy == true ? recording.Status : "остановлена")}");
         try { using var output = new AudioService(); using var input = new AudioService(1); Note($"Звук по умолчанию: {(output.Muted ? "выключен" : $"{output.Level * 100:0}%")}  ·  Микрофон: {(input.Muted ? "выключен" : "включён")}"); } catch { Note("Состояние звука или микрофона недоступно. Проверьте устройства в настройках Windows."); }
         Action("Управление звуком →", () => Navigate("Звук")); Action("Открыть процессы →", () => Navigate("Процессы")); Action("Сделать скриншот →", () => Navigate("Скриншоты"));
     }
@@ -192,6 +196,27 @@ public partial class MainWindow : Window
         var oldState = WindowState;
         try { WindowState = WindowState.Minimized; await Task.Delay(500); var r = selectedBounds ?? System.Windows.Forms.SystemInformation.VirtualScreen; using var bitmap = new System.Drawing.Bitmap(r.Width, r.Height); using (var g = System.Drawing.Graphics.FromImage(bitmap)) g.CopyFromScreen(r.Left, r.Top, 0, 0, r.Size); using var ms = new MemoryStream(); bitmap.Save(ms, System.Drawing.Imaging.ImageFormat.Png); ms.Position = 0; var result = new BitmapImage(); result.BeginInit(); result.CacheOption = BitmapCacheOption.OnLoad; result.StreamSource = ms; result.EndInit(); result.Freeze(); screenshot = result; }
         finally { capturing = false; WindowState = oldState == WindowState.Minimized ? WindowState.Normal : oldState; Activate(); }
+    }
+    private record RecordingChoice(string Name, string? Display, IntPtr Window) { public override string ToString() => Name; }
+    private void RecordingPage()
+    {
+        Note("Запись MP4/H.264 через Media Foundation. Для окна используется Windows Graphics Capture; наличие кодека и захвата зависит от Windows, драйвера и устройства. Запись начинается только по нажатию кнопки.");
+        try {
+            if (recording == null) { recording = new ScreenRecordingService(Dispatcher); recording.Finished += (message, ok) => WpfMessageBox.Show(message, "Запись экрана", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning); }
+            var sources = new List<RecordingChoice>();
+            foreach (var screen in System.Windows.Forms.Screen.AllScreens) sources.Add(new($"Монитор {screen.DeviceName} · {screen.Bounds.Width} × {screen.Bounds.Height}", screen.DeviceName, IntPtr.Zero));
+            foreach (var window in Recorder.GetWindows()) { if (!string.IsNullOrWhiteSpace(window.Title) && window.Handle != new WindowInteropHelper(this).Handle) sources.Add(new("Окно: " + window.Title, null, window.Handle)); }
+            var picker = new ComboBox { ItemsSource = sources, SelectedIndex = sources.Count > 0 ? 0 : -1, Width = 420, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) }; ContentPanel.Children.Add(picker);
+            var sound = new ComboBox { ItemsSource = new[] { "Без звука", "Системный звук", "Микрофон", "Системный звук и микрофон" }, SelectedIndex = 0, Width = 300, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) }; ContentPanel.Children.Add(sound);
+            var folder = new TextBlock { Text = "Папка: " + settings.VideoFolder, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) }; ContentPanel.Children.Add(folder);
+            Action("Изменить папку…", () => { using var dialog = new System.Windows.Forms.FolderBrowserDialog { Description = "Папка для видеозаписей", SelectedPath = settings.VideoFolder }; if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK) { settings.VideoFolder = dialog.SelectedPath; settings.Save(); folder.Text = "Папка: " + settings.VideoFolder; } });
+            var status = new TextBlock { Margin = new Thickness(0, 12, 0, 8), FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap }; ContentPanel.Children.Add(status);
+            var start = Action("Начать запись", () => { if (picker.SelectedItem is not RecordingChoice item) throw new InvalidOperationException("Выберите доступный источник."); RecordingSourceBase source = item.Display != null ? new DisplayRecordingSource(item.Display) : new WindowRecordingSource(item.Window); recording.Start(source, item.Name, sound.SelectedItem as string ?? "Без звука", settings.VideoFolder); });
+            var pause = Action("Пауза", () => recording.Pause()); var resume = Action("Продолжить", () => recording.Resume()); var stop = Action("Остановить и сохранить", () => recording.Stop());
+            void Update() { status.Text = $"{recording.Status} · {recording.Elapsed:hh\:mm\:ss}\n{recording.Source}"; start.IsEnabled = !recording.Busy && picker.SelectedItem != null; picker.IsEnabled = sound.IsEnabled = !recording.Busy; pause.IsEnabled = recording.Busy && recording.Status == "Запись"; resume.IsEnabled = recording.Busy && recording.Status == "Пауза"; stop.IsEnabled = recording.Busy && recording.Status != "Сохранение"; }
+            recording.Changed += Update; var clock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; clock.Tick += (_, _) => Update(); clock.Start(); pageCleanup = () => { clock.Stop(); recording.Changed -= Update; };
+            Update();
+        } catch (Exception ex) { Note("Запись недоступна: " + ex.Message + ". Проверьте поддержку Media Foundation и компоненты Windows."); }
     }
     private void RegisterHotkeys()
     {
