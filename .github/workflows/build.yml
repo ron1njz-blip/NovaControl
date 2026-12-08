@@ -3,6 +3,13 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_prerelease:
+        description: "Опубликовать предварительный релиз v0.1.0-alpha.1"
+        type: boolean
+        default: false
+permissions:
+  contents: write
 jobs:
   publish:
     runs-on: windows-latest
@@ -58,3 +65,11 @@ jobs:
         with:
           name: NOVAControl-win-x64
           path: artifacts/publish/
+      - name: Publish preliminary GitHub release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create v0.1.0-alpha.1 artifacts/publish/NOVAControl.exe --target "$env:GITHUB_SHA" --prerelease --title "NOVA Control 0.1.0-alpha.1" --notes-file RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub release creation failed' }
