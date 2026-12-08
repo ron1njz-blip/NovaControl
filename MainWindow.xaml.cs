@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private string page = "Главная";
     private bool sampling;
     private BitmapSource? screenshot;
+    private bool capturing;
     private Color accent;
     private HotkeyService? hotkeys;
     private string hotkeyStatus = "Регистрация ещё не выполнена.";
@@ -49,7 +50,7 @@ public partial class MainWindow : Window
     private void Navigate(string target)
     {
         page = target; BuildNavigation(); ContentPanel.Children.Clear();
-        Title(target);
+        PageTitle(target);
         switch (target) {
             case "Главная": Home(); break; case "Звук": Audio(0); break; case "Микрофон": Audio(1); break;
             case "Процессы": ProcessesPage(); break; case "Мониторы": Displays(); break; case "Скриншоты": Screenshots(); break;
@@ -58,7 +59,7 @@ public partial class MainWindow : Window
             case "Система": SystemPage(); break; case "Настройки": SettingsPage(); break;
         }
     }
-    private void Title(string text) { ContentPanel.Children.Add(new TextBlock { Text = text, FontSize = 27, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 18) }); }
+    private void PageTitle(string text) { ContentPanel.Children.Add(new TextBlock { Text = text, FontSize = 27, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 18) }); }
     private void Note(string text) { ContentPanel.Children.Add(new TextBlock { Text = text, Foreground = new SolidColorBrush(Color.FromRgb(194, 185, 205)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 14), LineHeight = 22 }); }
     private WpfButton Action(string text, Action action) { var b = new WpfButton { Content = text, HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 180 }; b.Click += (_, _) => { try { action(); } catch (Exception ex) { Error(ex); } }; ContentPanel.Children.Add(b); return b; }
     private static void Error(Exception e) => WpfMessageBox.Show(e.Message, "NOVA Control", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -102,18 +103,24 @@ public partial class MainWindow : Window
     private void Displays() { Note("Подключённые мониторы. Аппаратное управление яркостью пока не реализовано; программное затемнение не используется."); foreach (var s in System.Windows.Forms.Screen.AllScreens) Note($"{s.DeviceName}  ·  {s.Bounds.Width} × {s.Bounds.Height}" + (s.Primary ? "  ·  основной" : "")); Action("Настройки дисплея Windows ↗", () => OpenSettings("ms-settings:display")); }
     private void Screenshots()
     {
-        Note("Захват всего виртуального рабочего стола. Окно NOVA Control на время захвата сворачивается. Захват окна, области, монитора и инструменты редактирования пока недоступны.");
-        var capture = new WpfButton { Content = "Снять весь рабочий стол", HorizontalAlignment = HorizontalAlignment.Left }; ContentPanel.Children.Add(capture);
+        Note("Выберите рабочий стол или отдельный монитор. Окно NOVA Control на время захвата сворачивается. Захват окна, области и инструменты редактирования пока недоступны.");
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        var sources = new List<string> { "Весь рабочий стол" };
+        sources.AddRange(screens.Select((screen, index) => $"Монитор {index + 1}: {screen.Bounds.Width} × {screen.Bounds.Height}" + (screen.Primary ? " (основной)" : "")));
+        var sourcePicker = new ComboBox { ItemsSource = sources, SelectedIndex = 0, Width = 300, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8) }; ContentPanel.Children.Add(sourcePicker);
+        var capture = new WpfButton { Content = "Сделать скриншот", HorizontalAlignment = HorizontalAlignment.Left }; ContentPanel.Children.Add(capture);
         var image = new System.Windows.Controls.Image { MaxHeight = 350, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 16, 0, 10), Source = screenshot }; ContentPanel.Children.Add(image);
         var copy = Action("Копировать изображение", () => { if (screenshot != null) System.Windows.Clipboard.SetImage(screenshot); }); copy.IsEnabled = screenshot != null;
         var save = Action("Сохранить PNG…", () => { if (screenshot == null) return; var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "NOVA Control"); Directory.CreateDirectory(folder); var dialog = new SaveFileDialog { Filter = "Изображение PNG|*.png", InitialDirectory = folder, FileName = $"NOVA-{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.png" }; if (dialog.ShowDialog(this) == true) { var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(screenshot)); using var file = File.Create(dialog.FileName); encoder.Save(file); } }); save.IsEnabled = screenshot != null;
-        capture.Click += async (_, _) => { capture.IsEnabled = false; try { await CaptureDesktop(); image.Source = screenshot; copy.IsEnabled = save.IsEnabled = screenshot != null; } catch (Exception ex) { Error(ex); } finally { capture.IsEnabled = true; } };
+        capture.Click += async (_, _) => { capture.IsEnabled = false; try { var selected = sourcePicker.SelectedIndex; var bounds = selected <= 0 ? System.Windows.Forms.SystemInformation.VirtualScreen : screens[selected - 1].Bounds; await CaptureDesktop(bounds); image.Source = screenshot; copy.IsEnabled = save.IsEnabled = screenshot != null; } catch (Exception ex) { Error(ex); } finally { capture.IsEnabled = true; } };
     }
-    private async Task CaptureDesktop()
+    private async Task CaptureDesktop(System.Drawing.Rectangle? selectedBounds = null)
     {
+        if (capturing) throw new InvalidOperationException("Снимок уже выполняется.");
+        capturing = true;
         var oldState = WindowState;
-        try { WindowState = WindowState.Minimized; await Task.Delay(500); var r = System.Windows.Forms.SystemInformation.VirtualScreen; using var bitmap = new System.Drawing.Bitmap(r.Width, r.Height); using (var g = System.Drawing.Graphics.FromImage(bitmap)) g.CopyFromScreen(r.Left, r.Top, 0, 0, r.Size); using var ms = new MemoryStream(); bitmap.Save(ms, System.Drawing.Imaging.ImageFormat.Png); ms.Position = 0; var result = new BitmapImage(); result.BeginInit(); result.CacheOption = BitmapCacheOption.OnLoad; result.StreamSource = ms; result.EndInit(); result.Freeze(); screenshot = result; }
-        finally { WindowState = oldState == WindowState.Minimized ? WindowState.Normal : oldState; Activate(); }
+        try { WindowState = WindowState.Minimized; await Task.Delay(500); var r = selectedBounds ?? System.Windows.Forms.SystemInformation.VirtualScreen; using var bitmap = new System.Drawing.Bitmap(r.Width, r.Height); using (var g = System.Drawing.Graphics.FromImage(bitmap)) g.CopyFromScreen(r.Left, r.Top, 0, 0, r.Size); using var ms = new MemoryStream(); bitmap.Save(ms, System.Drawing.Imaging.ImageFormat.Png); ms.Position = 0; var result = new BitmapImage(); result.BeginInit(); result.CacheOption = BitmapCacheOption.OnLoad; result.StreamSource = ms; result.EndInit(); result.Freeze(); screenshot = result; }
+        finally { capturing = false; WindowState = oldState == WindowState.Minimized ? WindowState.Normal : oldState; Activate(); }
     }
     private void RegisterHotkeys()
     {

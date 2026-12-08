@@ -13,6 +13,16 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Publish self-contained application
         run: dotnet publish NovaControl.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishTrimmed=false -o artifacts/publish
+      - name: Smoke test application startup
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath "$PWD/artifacts/publish/NOVAControl.exe" -PassThru
+          Start-Sleep -Seconds 8
+          $process.Refresh()
+          if ($process.HasExited) { throw "Application exited during startup with code $($process.ExitCode)" }
+          $null = $process.CloseMainWindow()
+          if (-not $process.WaitForExit(5000)) { Stop-Process -Id $process.Id -Force; throw "Application did not close normally" }
+          if ($process.ExitCode -ne 0) { throw "Application exited with code $($process.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
           name: NOVAControl-win-x64
