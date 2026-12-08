@@ -10,6 +10,8 @@ using System.Windows.Threading;
 using System.Windows.Interop;
 using Microsoft.Win32;
 using NovaControl.Services;
+using NAudio.CoreAudioApi;
+using NAudio.CoreAudioApi.Interfaces;
 using WpfButton = System.Windows.Controls.Button;
 using WpfTextBox = System.Windows.Controls.TextBox;
 using WpfMessageBox = System.Windows.MessageBox;
@@ -27,6 +29,8 @@ public partial class MainWindow : Window
     private bool capturing;
     private Color accent;
     private HotkeyService? hotkeys;
+    private readonly MicrophoneMonitor microphone = new();
+    private Action? pageCleanup;
     private string hotkeyStatus = "Регистрация ещё не выполнена.";
     private static readonly string[] pages = ["Главная", "Звук", "Микрофон", "Процессы", "Мониторы", "Скриншоты", "Запись экрана", "Горячие клавиши", "Система", "Настройки"];
     public MainWindow()
@@ -34,7 +38,8 @@ public partial class MainWindow : Window
         InitializeComponent(); ApplyTheme(); BuildNavigation(); Navigate("Главная");
         timer.Tick += async (_, _) => { if (page == "Процессы") await RefreshProcesses(); }; timer.Start();
         SourceInitialized += (_, _) => { try { hotkeys = new HotkeyService(new WindowInteropHelper(this).Handle); hotkeys.Invoked += HotkeyInvoked; RegisterHotkeys(); } catch (Exception ex) { hotkeyStatus = "Не удалось зарегистрировать горячие клавиши: " + ex.Message; } };
-        Closed += (_, _) => { timer.Stop(); hotkeys?.Dispose(); };
+        microphone.StoppedUnexpectedly += message => Dispatcher.BeginInvoke(new Action(() => { microphone.Dispose(); WpfMessageBox.Show("Проверка микрофона остановлена: " + message, "Микрофон"); if (page == "Микрофон") Navigate(page); }));
+        Closed += (_, _) => { pageCleanup?.Invoke(); microphone.Dispose(); timer.Stop(); hotkeys?.Dispose(); };
     }
     private void TitleDrag(object sender, MouseButtonEventArgs e) { if (e.ClickCount == 2) { ToggleMaximize(); return; } if (e.ButtonState == MouseButtonState.Pressed) DragMove(); }
     private void ToggleMaximize() => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
@@ -49,6 +54,7 @@ public partial class MainWindow : Window
     }
     private void Navigate(string target)
     {
+        pageCleanup?.Invoke(); pageCleanup = null;
         page = target; BuildNavigation(); ContentPanel.Children.Clear();
         PageTitle(target);
         switch (target) {
@@ -71,19 +77,63 @@ public partial class MainWindow : Window
         try { using var output = new AudioService(); using var input = new AudioService(1); Note($"Звук по умолчанию: {(output.Muted ? "выключен" : $"{output.Level * 100:0}%")}  ·  Микрофон: {(input.Muted ? "выключен" : "включён")}"); } catch { Note("Состояние звука или микрофона недоступно. Проверьте устройства в настройках Windows."); }
         Action("Управление звуком →", () => Navigate("Звук")); Action("Открыть процессы →", () => Navigate("Процессы")); Action("Сделать скриншот →", () => Navigate("Скриншоты"));
     }
+    private record DeviceChoice(string Id, string Name) { public override string ToString() => Name; }
     private void Audio(int flow)
     {
-        Note(flow == 0 ? "Громкость устройства вывода Windows по умолчанию." : "Уровень устройства ввода Windows по умолчанию. Проверка микрофона и индикатор входа пока недоступны.");
+        Note(flow == 0 ? "Выберите устройство для управления. Изменение системного устройства по умолчанию доступно в настройках Windows." : "Выберите микрофон. Проверка передаёт звук на устройство вывода Windows по умолчанию, не сохраняя файл.");
+        var enumerator = new MMDeviceEnumerator(); var sessions = new List<AudioSessionControl>(); var refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; MMDevice? selectedDevice = null;
+        pageCleanup = () => { refreshTimer.Stop(); foreach (var session in sessions) session.Dispose(); sessions.Clear(); selectedDevice?.Dispose(); enumerator.Dispose(); };
         try {
-            using var a = new AudioService(flow);
-            var label = new TextBlock { Text = $"Уровень: {a.Level * 100:0}%", Margin = new Thickness(0, 10, 0, 6) }; ContentPanel.Children.Add(label);
-            var slider = new Slider { Minimum = 0, Maximum = 100, Value = a.Level * 100, Width = 320, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) };
-            slider.ValueChanged += (_, _) => { label.Text = $"Уровень: {slider.Value:0}%"; try { using var audio = new AudioService(flow); audio.Level = (float)(slider.Value / 100); } catch (Exception ex) { Error(ex); } }; ContentPanel.Children.Add(slider);
-            var mute = new CheckBox { Content = "Отключить звук", IsChecked = a.Muted, Foreground = Brushes.White, Margin = new Thickness(0, 8, 0, 14) };
-            mute.Click += (_, _) => { try { using var audio = new AudioService(flow); audio.Muted = mute.IsChecked == true; } catch (Exception ex) { Error(ex); Navigate(page); } }; ContentPanel.Children.Add(mute);
-        } catch (Exception ex) { Note("Устройство недоступно: " + ex.Message); }
-        Note(flow == 0 ? "Список аудиосессий, название и переключение устройства в приложении пока недоступны." : "Выбор устройства и прослушивание микрофона в приложении пока недоступны.");
-        Action("Настройки звука Windows ↗", () => OpenSettings("ms-settings:sound")); Action("Обновить", () => Navigate(page));
+            var choices = new List<DeviceChoice>(); var devices = enumerator.EnumerateAudioEndPoints(flow == 0 ? DataFlow.Render : DataFlow.Capture, DeviceState.Active);
+            foreach (var device in devices) { using (device) choices.Add(new(device.ID, device.FriendlyName)); }
+            if (choices.Count == 0) { Note("Активные устройства не найдены. Проверьте подключение и настройки Windows."); Action("Настройки звука Windows ↗", () => OpenSettings("ms-settings:sound")); return; }
+            string? defaultId = null; try { using var def = enumerator.GetDefaultAudioEndpoint(flow == 0 ? DataFlow.Render : DataFlow.Capture, Role.Multimedia); defaultId = def.ID; } catch { }
+            var picker = new ComboBox { ItemsSource = choices, SelectedIndex = Math.Max(0, choices.FindIndex(x => x.Id == defaultId)), Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 12) }; ContentPanel.Children.Add(picker);
+            var controls = new StackPanel(); ContentPanel.Children.Add(controls);
+            var sessionPanel = new StackPanel(); ContentPanel.Children.Add(sessionPanel);
+            int tick = 0;
+            void LoadSessions() {
+                if (flow != 0 || selectedDevice == null || Mouse.LeftButton == MouseButtonState.Pressed) return;
+                foreach (var session in sessions) session.Dispose(); sessions.Clear(); sessionPanel.Children.Clear();
+                try {
+                    selectedDevice.AudioSessionManager.RefreshSessions(); var collection = selectedDevice.AudioSessionManager.Sessions;
+                    sessionPanel.Children.Add(new TextBlock { Text = "Аудиосессии приложений", FontSize = 18, Margin = new Thickness(0, 16, 0, 8) });
+                    for (int i = 0; i < collection.Count; i++) {
+                        var session = collection[i];
+                        try {
+                            if (session.State != AudioSessionState.AudioSessionStateActive || session.SimpleAudioVolume == null) { session.Dispose(); continue; }
+                            sessions.Add(session); string name = session.DisplayName;
+                            if (string.IsNullOrWhiteSpace(name)) { try { using var p = Process.GetProcessById((int)session.GetProcessID); name = p.ProcessName; } catch { name = session.IsSystemSoundsSession ? "Системные звуки" : "Аудиосессия"; } }
+                            var heading = new TextBlock { Text = name, Margin = new Thickness(0, 8, 0, 3) }; sessionPanel.Children.Add(heading);
+                            var slider = new Slider { Minimum = 0, Maximum = 100, Value = session.SimpleAudioVolume.Volume * 100, Width = 300, HorizontalAlignment = HorizontalAlignment.Left };
+                            slider.ValueChanged += (_, _) => { try { session.SimpleAudioVolume.Volume = (float)(slider.Value / 100); } catch (Exception ex) { Error(ex); } }; sessionPanel.Children.Add(slider);
+                            var mute = new CheckBox { Content = "Без звука", IsChecked = session.SimpleAudioVolume.Mute, Foreground = Brushes.White }; mute.Click += (_, _) => { try { session.SimpleAudioVolume.Mute = mute.IsChecked == true; } catch (Exception ex) { Error(ex); } }; sessionPanel.Children.Add(mute);
+                        } catch { if (!sessions.Contains(session)) session.Dispose(); }
+                    }
+                    if (sessions.Count == 0) sessionPanel.Children.Add(new TextBlock { Text = "Активных аудиосессий нет.", Foreground = Brushes.LightGray });
+                } catch (Exception ex) { sessionPanel.Children.Add(new TextBlock { Text = "Не удалось получить аудиосессии: " + ex.Message, TextWrapping = TextWrapping.Wrap }); }
+            }
+            void LoadDevice() {
+                foreach (var session in sessions) session.Dispose(); sessions.Clear(); selectedDevice?.Dispose(); selectedDevice = null; controls.Children.Clear(); sessionPanel.Children.Clear();
+                try {
+                    if (picker.SelectedItem is not DeviceChoice choice) return;
+                    selectedDevice = enumerator.GetDevice(choice.Id); var device = selectedDevice;
+                    var label = new TextBlock { Text = $"Уровень: {device.AudioEndpointVolume.MasterVolumeLevelScalar * 100:0}%", Margin = new Thickness(0, 4, 0, 6) }; controls.Children.Add(label);
+                    var slider = new Slider { Minimum = 0, Maximum = 100, Value = device.AudioEndpointVolume.MasterVolumeLevelScalar * 100, Width = 320, HorizontalAlignment = HorizontalAlignment.Left }; slider.ValueChanged += (_, _) => { try { device.AudioEndpointVolume.MasterVolumeLevelScalar = (float)(slider.Value / 100); label.Text = $"Уровень: {slider.Value:0}%"; } catch (Exception ex) { Error(ex); } }; controls.Children.Add(slider);
+                    var mute = new CheckBox { Content = "Отключить звук устройства", IsChecked = device.AudioEndpointVolume.Mute, Foreground = Brushes.White, Margin = new Thickness(0, 8, 0, 12) }; mute.Click += (_, _) => { try { device.AudioEndpointVolume.Mute = mute.IsChecked == true; } catch (Exception ex) { Error(ex); } }; controls.Children.Add(mute);
+                    if (flow == 1) {
+                        var meter = new ProgressBar { Minimum = 0, Maximum = 1, Width = 320, Height = 12, HorizontalAlignment = HorizontalAlignment.Left }; controls.Children.Add(new TextBlock { Text = "Входящий уровень", Margin = new Thickness(0, 8, 0, 4) }); controls.Children.Add(meter);
+                        var test = new WpfButton { Content = microphone.Running ? "Отключить проверку" : "Включить проверку микрофона", HorizontalAlignment = HorizontalAlignment.Left }; controls.Children.Add(test);
+                        test.Click += (_, _) => { try { if (microphone.Running) microphone.Dispose(); else { if (WpfMessageBox.Show("Возможны громкое эхо и акустическая обратная связь. Рекомендуется использовать наушники. Включить проверку?", "Проверка микрофона", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return; microphone.Start(choice.Id); } test.Content = microphone.Running ? "Отключить проверку" : "Включить проверку микрофона"; } catch (Exception ex) { Error(ex); } };
+                        refreshTimer.Tick += UpdateMeter;
+                        void UpdateMeter(object? sender, EventArgs args) { if (selectedDevice != device) { refreshTimer.Tick -= UpdateMeter; return; } try { meter.Value = device.AudioMeterInformation.MasterPeakValue; } catch { meter.Value = 0; } }
+                    } else LoadSessions();
+                } catch (Exception ex) { controls.Children.Add(new TextBlock { Text = "Устройство недоступно: " + ex.Message, TextWrapping = TextWrapping.Wrap }); }
+            }
+            picker.SelectionChanged += (_, _) => LoadDevice(); LoadDevice();
+            refreshTimer.Tick += (_, _) => { if (++tick % 2 == 0) LoadSessions(); }; refreshTimer.Start();
+            Action("Настройки звука Windows ↗", () => OpenSettings("ms-settings:sound")); Action("Обновить устройства", () => Navigate(page));
+        } catch (Exception ex) { Note("Ошибка доступа к аудиоустройствам: " + ex.Message); Action("Настройки звука Windows ↗", () => OpenSettings("ms-settings:sound")); }
     }
     private WpfTextBox? search; private DataGrid? grid; private List<ProcessRow> rows = [];
     private void ProcessesPage()
@@ -100,7 +150,27 @@ public partial class MainWindow : Window
     }
     private async Task RefreshProcesses() { if (sampling) return; sampling = true; try { var result = await Task.Run(processes.Sample); if (page == "Процессы") { rows = result; FilterProcesses(); } } catch (Exception ex) { if (page == "Процессы") Error(ex); } finally { sampling = false; } }
     private void FilterProcesses() { if (grid == null) return; var q = search?.Text.Trim() ?? ""; grid.ItemsSource = rows.Where(r => r.Name.Contains(q, StringComparison.CurrentCultureIgnoreCase) || r.Pid.ToString().Contains(q)).ToList(); }
-    private void Displays() { Note("Подключённые мониторы. Аппаратное управление яркостью пока не реализовано; программное затемнение не используется."); foreach (var s in System.Windows.Forms.Screen.AllScreens) Note($"{s.DeviceName}  ·  {s.Bounds.Width} × {s.Bounds.Height}" + (s.Primary ? "  ·  основной" : "")); Action("Настройки дисплея Windows ↗", () => OpenSettings("ms-settings:display")); }
+    private void Displays()
+    {
+        Note("Подключённые мониторы:"); foreach (var screen in System.Windows.Forms.Screen.AllScreens) Note($"{screen.DeviceName}  ·  {screen.Bounds.Width} × {screen.Bounds.Height}" + (screen.Primary ? "  ·  основной" : ""));
+        Note("Аппаратная яркость через WMI доступна только для совместимых встроенных дисплеев. Для внешних мониторов DDC/CI пока не реализован. Определение и управление могут зависеть от драйвера.");
+        var panel = new StackPanel(); ContentPanel.Children.Add(panel); panel.Children.Add(new TextBlock { Text = "Поиск устройств управления яркостью…" });
+        _ = LoadBrightness(panel);
+        Action("Настройки дисплея Windows ↗", () => OpenSettings("ms-settings:display"));
+    }
+    private async Task LoadBrightness(StackPanel panel)
+    {
+        try {
+            var displays = await Task.Run(DisplayBrightnessService.GetDisplays); if (page != "Мониторы") return; panel.Children.Clear();
+            if (displays.Count == 0) { panel.Children.Add(new TextBlock { Text = "Совместимые WMI-дисплеи не найдены.", TextWrapping = TextWrapping.Wrap }); return; }
+            foreach (var display in displays) {
+                panel.Children.Add(new TextBlock { Text = display.Instance, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 4) });
+                var slider = new Slider { Minimum = 0, Maximum = 100, Value = display.Current, Width = 300, HorizontalAlignment = HorizontalAlignment.Left }; panel.Children.Add(slider);
+                var apply = new WpfButton { Content = "Применить яркость", HorizontalAlignment = HorizontalAlignment.Left }; panel.Children.Add(apply);
+                apply.Click += async (_, _) => { apply.IsEnabled = false; try { await Task.Run(() => DisplayBrightnessService.Set(display.Instance, (byte)slider.Value)); } catch (Exception ex) { Error(ex); } finally { apply.IsEnabled = true; } };
+            }
+        } catch (Exception ex) { if (page == "Мониторы") { panel.Children.Clear(); panel.Children.Add(new TextBlock { Text = "Яркость недоступна: " + ex.Message, TextWrapping = TextWrapping.Wrap }); } }
+    }
     private void Screenshots()
     {
         Note("Выберите рабочий стол или отдельный монитор. Окно NOVA Control на время захвата сворачивается. В редакторе доступны перо, маркер, отмена и повтор. Захват окна, области и другие инструменты пока недоступны.");

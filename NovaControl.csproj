@@ -9,5 +9,12 @@
     <Nullable>enable</Nullable>
     <AssemblyName>NOVAControl</AssemblyName>
     <RootNamespace>NovaControl</RootNamespace>
+    <Platforms>x64</Platforms>
+    <Platform>x64</Platform>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="System.Management" Version="8.0.0" />
+    <PackageReference Include="ScreenRecorderLib" Version="7.0.1" />
+  </ItemGroup>
 </Project>
