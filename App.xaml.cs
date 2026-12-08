@@ -6,7 +6,7 @@ public partial class App : System.Windows.Application
     {
         if (e.Args.Contains("--verify-recording-backend")) {
             try { VerifyRecordingBackend(); Shutdown(0); }
-            catch { Shutdown(1); }
+            catch (System.Exception ex) { System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nova-recorder-diagnostic.txt"), ex.ToString()); Shutdown(1); }
             return;
         }
         base.OnStartup(e);

@@ -64,7 +64,7 @@ public partial class MainWindow : Window
         switch (target) {
             case "Главная": Home(); break; case "Звук": Audio(0); break; case "Микрофон": Audio(1); break;
             case "Процессы": ProcessesPage(); break; case "Мониторы": Displays(); break; case "Скриншоты": Screenshots(); break;
-            case "Запись экрана": RecordingPage(); break;
+            case "Запись экрана": try { RecordingPage(); } catch (Exception ex) { Note("Модуль записи недоступен: " + ex.Message); } break;
             case "Горячие клавиши": HotkeysPage(); break;
             case "Система": SystemPage(); break; case "Настройки": SettingsPage(); break;
         }
@@ -157,9 +157,10 @@ public partial class MainWindow : Window
     private void Displays()
     {
         Note("Подключённые мониторы:"); foreach (var screen in System.Windows.Forms.Screen.AllScreens) Note($"{screen.DeviceName}  ·  {screen.Bounds.Width} × {screen.Bounds.Height}" + (screen.Primary ? "  ·  основной" : ""));
-        Note("Аппаратная яркость через WMI доступна только для совместимых встроенных дисплеев. Для внешних мониторов DDC/CI пока не реализован. Определение и управление могут зависеть от драйвера.");
+        Note("Аппаратная яркость через WMI доступна только для совместимых встроенных дисплеев. Для внешних мониторов проверяется DDC/CI. Определение и управление зависят от драйвера и настройки монитора.");
         var panel = new StackPanel(); ContentPanel.Children.Add(panel); panel.Children.Add(new TextBlock { Text = "Поиск устройств управления яркостью…" });
         _ = LoadBrightness(panel);
+        var external = new StackPanel(); ContentPanel.Children.Add(external); external.Children.Add(new TextBlock { Text = "Поиск DDC/CI-мониторов…" }); _ = LoadDdcBrightness(external);
         Action("Настройки дисплея Windows ↗", () => OpenSettings("ms-settings:display"));
     }
     private async Task LoadBrightness(StackPanel panel)
@@ -174,6 +175,20 @@ public partial class MainWindow : Window
                 apply.Click += async (_, _) => { apply.IsEnabled = false; try { await Task.Run(() => DisplayBrightnessService.Set(display.Instance, (byte)slider.Value)); } catch (Exception ex) { Error(ex); } finally { apply.IsEnabled = true; } };
             }
         } catch (Exception ex) { if (page == "Мониторы") { panel.Children.Clear(); panel.Children.Add(new TextBlock { Text = "Яркость недоступна: " + ex.Message, TextWrapping = TextWrapping.Wrap }); } }
+    }
+    private async Task LoadDdcBrightness(StackPanel panel)
+    {
+        try {
+            var displays = await Task.Run(DdcBrightnessService.GetDisplays); if (page != "Мониторы") return; panel.Children.Clear();
+            if (displays.Count == 0) { panel.Children.Add(new TextBlock { Text = "DDC/CI-мониторы не обнаружены.", TextWrapping = TextWrapping.Wrap }); return; }
+            foreach (var display in displays) {
+                panel.Children.Add(new TextBlock { Text = $"{display.Screen} · {display.Name}" + (display.Supported ? "" : " · яркость недоступна"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 4) });
+                if (!display.Supported) continue;
+                var slider = new Slider { Minimum = 0, Maximum = 100, Value = 100.0 * (display.Current - display.Minimum) / (display.Maximum - display.Minimum), Width = 300, HorizontalAlignment = HorizontalAlignment.Left }; panel.Children.Add(slider);
+                var apply = new WpfButton { Content = "Применить DDC/CI", HorizontalAlignment = HorizontalAlignment.Left }; panel.Children.Add(apply);
+                apply.Click += async (_, _) => { apply.IsEnabled = false; try { int value = (int)slider.Value; await Task.Run(() => DdcBrightnessService.Set(display, value)); } catch (Exception ex) { Error(ex); } finally { apply.IsEnabled = true; } };
+            }
+        } catch (Exception ex) { if (page == "Мониторы") { panel.Children.Clear(); panel.Children.Add(new TextBlock { Text = "DDC/CI недоступен: " + ex.Message, TextWrapping = TextWrapping.Wrap }); } }
     }
     private void Screenshots()
     {

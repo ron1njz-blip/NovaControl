@@ -17,12 +17,16 @@ jobs:
         shell: pwsh
         run: |
           $names = (Get-ChildItem artifacts/publish -File | ForEach-Object { $_.Name }) -join ', '
-          Write-Warning "Published files: $names"
+          Write-Output "::warning::Published files: $names"
       - name: Verify recording library loads
         shell: pwsh
         run: |
           $process = Start-Process -FilePath "$PWD/artifacts/publish/NOVAControl.exe" -ArgumentList '--verify-recording-backend' -PassThru -Wait
-          if ($process.ExitCode -ne 0) { throw "Recording library failed to initialize: $($process.ExitCode)" }
+          if ($process.ExitCode -ne 0) {
+            $message = if (Test-Path "$env:TEMP/nova-recorder-diagnostic.txt") { (Get-Content "$env:TEMP/nova-recorder-diagnostic.txt" -Raw) -replace "`r?`n", ' ' } else { 'No diagnostic file' }
+            Write-Output "::error::Recording backend: $message"
+            throw "Recording library failed to initialize: $($process.ExitCode)"
+          }
       - name: Smoke test application startup
         shell: pwsh
         run: |
